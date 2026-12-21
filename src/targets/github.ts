@@ -20,13 +20,15 @@ export async function syncGitHub(
 
 	for (const v of vars) {
 		try {
-			const args = ["secret", "set", v.key, "--body", v.value];
+			// No --body: argv is readable by every process on the machine (`ps`),
+			// so the value goes through stdin, which gh reads when --body is absent.
+			const args = ["secret", "set", v.key];
 
 			if (target.repo) args.push("--repo", target.repo);
 			if (target.environment) args.push("--env", target.environment);
 			if (target.secretType === "dependabot") args.push("--app", "dependabot");
 
-			const { exitCode, stderr } = await exec("gh", args);
+			const { exitCode, stderr } = await exec("gh", args, { input: v.value });
 
 			if (exitCode !== 0) {
 				errors.push(`  ✗ ${v.key}: ${stderr.trim()}`);

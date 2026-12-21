@@ -71,7 +71,7 @@ When a target references multiple groups, vars are collected in order — **firs
 
 #### File
 
-Writes a `.env`-style file. Backs up existing file before overwriting.
+Writes a `.env`-style file readable by its owner only (`0600`). Backs up the existing file before overwriting. Values a dotenv parser would cut or alter (newlines, `#`, outer whitespace) are quoted; the rest stay bare `KEY=value`.
 
 ```yaml
 targets:

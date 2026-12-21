@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { backupTimestamp } from "../timestamp";
 import type { ResolvedVar, SyncResult, VercelTarget } from "../types";
 
 // ── Why we don't use the Vercel CLI at all ──────────────────────────────────
@@ -450,7 +451,7 @@ function backupVercelEnv(env: string, existing: VercelEnvVar[], configDir: strin
 		mkdirSync(backupDir, { recursive: true });
 	}
 
-	const timestamp = new Date().toISOString().replace(/[:.]/g, "").replace("T", "-").slice(0, 15);
+	const timestamp = backupTimestamp();
 	const backupFile = resolve(backupDir, `vercel-${env}.${timestamp}.env`);
 
 	const entries = existing

@@ -13,15 +13,16 @@ const originalPath = process.env.PATH;
 
 /**
  * Installs a real (not mocked) `gh` executable on PATH. Every invocation is
- * appended to GH_LOG, one line per call with args joined by "|" so a test
- * can assert both the exact arguments and the call order. A var named "BAD"
+ * appended to GH_LOG, one line per call with args joined by "|" followed by
+ * what it read on stdin, so a test can assert the arguments, the call order
+ * and that the secret never travels in argv. A var named "BAD"
  * simulates a rejected secret (exit 1, "secret rejected" on stderr).
  */
 function writeFakeGh(): void {
 	rmSync(TMP, { recursive: true, force: true });
 	mkdirSync(BIN_DIR, { recursive: true });
 	const script = `#!/bin/sh
-(IFS='|'; echo "$*") >> "${GH_LOG}"
+(IFS='|'; echo "$*|stdin=$(cat)") >> "${GH_LOG}"
 
 for arg in "$@"; do
 	if [ "$arg" = "BAD" ]; then
@@ -64,8 +65,8 @@ describe("syncGitHub", () => {
 		expect(result.errors).toEqual([]);
 		expect(result.vars).toBe(input.length);
 		expect(readLog()).toEqual([
-			"secret|set|ONE|--body|value-ONE|--repo|org/repo",
-			"secret|set|TWO|--body|value-TWO|--repo|org/repo",
+			"secret|set|ONE|--repo|org/repo|stdin=value-ONE",
+			"secret|set|TWO|--repo|org/repo|stdin=value-TWO",
 		]);
 	});
 
@@ -75,7 +76,7 @@ describe("syncGitHub", () => {
 
 		await syncGitHub("gh", target, input, TMP, { dryRun: false });
 
-		expect(readLog()).toEqual(["secret|set|ONE|--body|value-ONE"]);
+		expect(readLog()).toEqual(["secret|set|ONE|stdin=value-ONE"]);
 	});
 
 	test("adds --env for a configured environment", async () => {
@@ -84,7 +85,7 @@ describe("syncGitHub", () => {
 
 		await syncGitHub("gh", target, input, TMP, { dryRun: false });
 
-		expect(readLog()).toEqual(["secret|set|ONE|--body|value-ONE|--env|staging"]);
+		expect(readLog()).toEqual(["secret|set|ONE|--env|staging|stdin=value-ONE"]);
 	});
 
 	test("adds --app dependabot for secretType dependabot", async () => {
@@ -93,7 +94,7 @@ describe("syncGitHub", () => {
 
 		await syncGitHub("gh", target, input, TMP, { dryRun: false });
 
-		expect(readLog()).toEqual(["secret|set|ONE|--body|value-ONE|--app|dependabot"]);
+		expect(readLog()).toEqual(["secret|set|ONE|--app|dependabot|stdin=value-ONE"]);
 	});
 
 	test("reports a failing var in errors with the key and stderr, and keeps pushing the rest", async () => {

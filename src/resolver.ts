@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { exec } from "./exec";
 import type { Config, ResolvedVar } from "./types";
 
@@ -73,50 +74,38 @@ interface OpResult {
 }
 
 async function resolveOpReferences(vars: ResolvedVar[]): Promise<OpResult[]> {
-	// Use `op inject` for batch resolution (more efficient than individual `op read`)
-	const template = vars.map((v) => `${v.key}=${v.value}`).join("\n");
+	// One `op inject` resolves every reference in a single 1Password call. Each
+	// value sits between random boundary lines, so a value with newlines (a PEM
+	// key) or one that looks like KEY=value can't be mistaken for another var.
+	const boundary = `--env-sync-${randomUUID()}--`;
+	const template = vars.map((v, i) => `${boundary}${i}\n{{ ${v.value} }}\n`).join("");
 
 	try {
-		const { exitCode, stdout, stderr } = await exec("op", ["inject"], { input: template });
+		const { exitCode, stdout } = await exec("op", ["inject"], { input: template });
 
 		if (exitCode !== 0) {
-			return resolveOpReferencesIndividually(vars, stderr);
+			return resolveOpReferencesIndividually(vars);
 		}
 
-		const lines = stdout.trim().split("\n");
-		const results: OpResult[] = [];
-		const resolvedMap = new Map<string, string>();
-
-		for (const line of lines) {
-			const eqIdx = line.indexOf("=");
-			if (eqIdx === -1) continue;
-			const key = line.substring(0, eqIdx);
-			const value = line.substring(eqIdx + 1);
-			resolvedMap.set(key, value);
+		const values = new Map<number, string>();
+		for (const chunk of stdout.split(boundary).slice(1)) {
+			const nl = chunk.indexOf("\n");
+			if (nl === -1) continue;
+			values.set(Number(chunk.slice(0, nl)), chunk.slice(nl + 1).replace(/\r?\n$/, ""));
 		}
 
-		for (const v of vars) {
-			const resolvedValue = resolvedMap.get(v.key);
-			if (resolvedValue !== undefined) {
-				results.push({ var: { ...v, value: resolvedValue } });
-			} else {
-				results.push({
-					var: v,
-					error: `Failed to resolve ${v.key} (${v.value})`,
-				});
-			}
-		}
-
-		return results;
+		return vars.map((v, i) => {
+			const value = values.get(i);
+			return value === undefined
+				? { var: v, error: `Failed to resolve ${v.key} (${v.value})` }
+				: { var: { ...v, value } };
+		});
 	} catch {
 		return resolveOpReferencesIndividually(vars);
 	}
 }
 
-async function resolveOpReferencesIndividually(
-	vars: ResolvedVar[],
-	_batchError?: string,
-): Promise<OpResult[]> {
+async function resolveOpReferencesIndividually(vars: ResolvedVar[]): Promise<OpResult[]> {
 	const results: OpResult[] = [];
 
 	for (const v of vars) {
@@ -130,7 +119,7 @@ async function resolveOpReferencesIndividually(
 				});
 			} else {
 				results.push({
-					var: { ...v, value: stdout.trim() },
+					var: { ...v, value: stdout.replace(/\r?\n$/, "") },
 				});
 			}
 		} catch (err) {
