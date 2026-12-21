@@ -32,6 +32,8 @@ resolve_field() {
 	field=$(echo "$ref" | awk -F'/' '{print $NF}')
 	if [ "$field" = "EQ" ]; then
 		echo "field=with=equals"
+	elif [ "$field" = "PEM" ]; then
+		printf -- '-----BEGIN KEY-----\\nA=b\\n-----END KEY-----\\n'
 	else
 		echo "$field-from-$vault"
 	fi
@@ -44,10 +46,13 @@ if [ "$1" = "inject" ]; then
 		exit 1
 	fi
 	echo "$input" | while IFS= read -r line; do
-		key=$(echo "$line" | cut -d'=' -f1)
-		ref=$(echo "$line" | cut -d'=' -f2-)
-		value=$(resolve_field "$ref")
-		echo "$key=$value"
+		case "$line" in
+			"{{ op://"*)
+				ref=\${line#"{{ "}
+				resolve_field "\${ref%" }}"}"
+				;;
+			*) echo "$line" ;;
+		esac
 	done
 	exit 0
 elif [ "$1" = "read" ]; then
@@ -188,6 +193,22 @@ describe("resolveSecrets against a real op executable", () => {
 
 		expect(errors).toEqual([]);
 		expect(resolved[0]?.value).toBe("field=with=equals");
+	});
+
+	test("keeps a multi-line secret whole, in the batch and next to other vars", async () => {
+		process.env.PATH = `${BIN_DIR}${delimiter}${originalPath}`;
+		const vars = [
+			{ key: "KEY", value: "op://VaultA/item/PEM", source: "op://VaultA/item/PEM" },
+			{ key: "AFTER", value: "op://VaultA/item/API_KEY", source: "op://VaultA/item/API_KEY" },
+		];
+
+		const { resolved, errors } = await resolveSecrets(vars, { dryRun: false });
+
+		expect(errors).toEqual([]);
+		expect(resolved.find((v) => v.key === "KEY")?.value).toBe(
+			"-----BEGIN KEY-----\nA=b\n-----END KEY-----",
+		);
+		expect(resolved.find((v) => v.key === "AFTER")?.value).toBe("API_KEY-from-VaultA");
 	});
 
 	test("falls back to individual resolution when the batch fails, reporting only the missing key", async () => {

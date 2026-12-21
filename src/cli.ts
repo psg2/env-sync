@@ -162,14 +162,11 @@ async function checkPrerequisites(
 			? targetFilter.map((t) => config.targets[t]).filter(Boolean)
 			: Object.values(config.targets);
 
-	const needsOp = targets.some(() => {
-		for (const group of Object.values(config.groups)) {
-			for (const val of Object.values(group)) {
-				if (val.startsWith("op://")) return true;
-			}
-		}
-		return false;
-	});
+	const needsOp = targets.some((t) =>
+		t.groups.some((name) =>
+			Object.values(config.groups[name] ?? {}).some((val) => val.startsWith("op://")),
+		),
+	);
 
 	const needsGh = targets.some((t) => t.type === "github");
 

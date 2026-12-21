@@ -44,9 +44,12 @@ export async function exec(cmd: string, args: string[], opts?: ExecOptions): Pro
 		});
 
 		child.on("close", (code) => {
-			resolvePromise({ exitCode: code ?? 0, stdout, stderr });
+			// `code` is null when a signal killed the child; that is not a success.
+			resolvePromise({ exitCode: code ?? 1, stdout, stderr });
 		});
 
+		// A child that exits without reading stdin would otherwise crash us with EPIPE.
+		child.stdin.on("error", () => {});
 		if (opts?.input !== undefined) {
 			child.stdin.write(opts.input);
 		}
