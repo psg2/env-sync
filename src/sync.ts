@@ -9,6 +9,8 @@ export interface SyncOptions {
 	targets?: string[];
 	/** Print what would happen without doing it */
 	dryRun?: boolean;
+	/** 1Password user ID passed to `op --account` (undefined = op's default) */
+	opAccount?: string;
 	/** Directory the config file lives in (for resolving relative paths) */
 	configDir: string;
 }
@@ -40,6 +42,7 @@ export async function sync(config: Config, opts: SyncOptions): Promise<SyncResul
 		// 2. Resolve secrets (op:// → actual values)
 		const { resolved, errors: resolveErrors } = await resolveSecrets(vars, {
 			dryRun: opts.dryRun,
+			opAccount: opts.opAccount,
 		});
 
 		if (resolveErrors.length > 0) {

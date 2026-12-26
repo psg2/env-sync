@@ -32,7 +32,7 @@ export function collectVars(config: Config, groupNames: string[]): ResolvedVar[]
  */
 export async function resolveSecrets(
 	vars: ResolvedVar[],
-	opts: { dryRun?: boolean },
+	opts: { dryRun?: boolean; opAccount?: string },
 ): Promise<{ resolved: ResolvedVar[]; errors: string[] }> {
 	if (opts.dryRun) {
 		return {
@@ -55,7 +55,7 @@ export async function resolveSecrets(
 	}
 
 	if (opVars.length > 0) {
-		const results = await resolveOpReferences(opVars);
+		const results = await resolveOpReferences(opVars, opts.opAccount);
 		for (const r of results) {
 			if (r.error) {
 				errors.push(r.error);
@@ -73,7 +73,8 @@ interface OpResult {
 	error?: string;
 }
 
-async function resolveOpReferences(vars: ResolvedVar[]): Promise<OpResult[]> {
+async function resolveOpReferences(vars: ResolvedVar[], account?: string): Promise<OpResult[]> {
+	const accountArgs = account ? ["--account", account] : [];
 	// One `op inject` resolves every reference in a single 1Password call. Each
 	// value sits between random boundary lines, so a value with newlines (a PEM
 	// key) or one that looks like KEY=value can't be mistaken for another var.
@@ -81,10 +82,10 @@ async function resolveOpReferences(vars: ResolvedVar[]): Promise<OpResult[]> {
 	const template = vars.map((v, i) => `${boundary}${i}\n{{ ${v.value} }}\n`).join("");
 
 	try {
-		const { exitCode, stdout } = await exec("op", ["inject"], { input: template });
+		const { exitCode, stdout } = await exec("op", ["inject", ...accountArgs], { input: template });
 
 		if (exitCode !== 0) {
-			return resolveOpReferencesIndividually(vars);
+			return resolveOpReferencesIndividually(vars, accountArgs);
 		}
 
 		const values = new Map<number, string>();
@@ -101,16 +102,19 @@ async function resolveOpReferences(vars: ResolvedVar[]): Promise<OpResult[]> {
 				: { var: { ...v, value } };
 		});
 	} catch {
-		return resolveOpReferencesIndividually(vars);
+		return resolveOpReferencesIndividually(vars, accountArgs);
 	}
 }
 
-async function resolveOpReferencesIndividually(vars: ResolvedVar[]): Promise<OpResult[]> {
+async function resolveOpReferencesIndividually(
+	vars: ResolvedVar[],
+	accountArgs: string[],
+): Promise<OpResult[]> {
 	const results: OpResult[] = [];
 
 	for (const v of vars) {
 		try {
-			const { exitCode, stdout, stderr } = await exec("op", ["read", v.value]);
+			const { exitCode, stdout, stderr } = await exec("op", ["read", v.value, ...accountArgs]);
 
 			if (exitCode !== 0) {
 				results.push({
