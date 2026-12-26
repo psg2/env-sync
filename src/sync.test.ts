@@ -1,5 +1,5 @@
-import { mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { sync } from "./sync";
 import type { Config } from "./types";
@@ -58,6 +58,35 @@ describe("sync", () => {
 			vars: 0,
 			errors: [],
 		});
+	});
+
+	test("leaves a file target untouched when a secret can't be resolved", async () => {
+		const dir = join(import.meta.dirname ?? ".", ".tmp-test-sync-unresolved");
+		const originalPath = process.env.PATH;
+		mkdirSync(dir, { recursive: true });
+		// An `op` that always refuses, as when the unlock prompt is dismissed.
+		writeFileSync(join(dir, "op"), "#!/bin/sh\necho 'authorization denied' >&2\nexit 1\n");
+		chmodSync(join(dir, "op"), 0o755);
+		writeFileSync(join(dir, ".env"), "PORT=1\nSECRET=working\n");
+		process.env.PATH = `${dir}${delimiter}${originalPath}`;
+		vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		try {
+			const [result] = await sync(
+				{
+					groups: { local: { PORT: "2", SECRET: "op://Vault/app/SECRET" } },
+					targets: { local: { type: "file", path: ".env", groups: ["local"] } },
+				},
+				{ configDir: dir },
+			);
+
+			expect(result.errors.join()).toContain("authorization denied");
+			expect(readFileSync(join(dir, ".env"), "utf8")).toBe("PORT=1\nSECRET=working\n");
+		} finally {
+			vi.restoreAllMocks();
+			process.env.PATH = originalPath;
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	describe("when a Vercel target cannot start", () => {
