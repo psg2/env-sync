@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { selectOpAccount } from "./account";
 import { findConfigFile, loadConfig } from "./config";
+import { diff, diffTargets } from "./diff";
 import { exec } from "./exec";
 import { sync } from "./sync";
 
@@ -13,6 +14,7 @@ Vercel environments, or GitHub secrets. All driven by env-sync.yaml.
 Usage:
   env-sync                       Sync all targets
   env-sync <target> [target...]  Sync specific targets
+  env-sync diff [target...]      Show what a sync would change on Vercel (names only, never values)
   env-sync --dry-run             Preview without making changes
   env-sync --list                List all targets from config
 
@@ -28,12 +30,15 @@ Examples:
   env-sync                       # Sync everything
   env-sync local                 # Only the "local" target
   env-sync preview production    # Multiple specific targets
+  env-sync diff vercel-prod      # Compare with Vercel production, changing nothing
   env-sync --dry-run vercel-prod # Preview vercel production sync
 `;
 
 interface CliOptions {
 	configPath?: string;
 	account?: string;
+	/** `env-sync diff` instead of a sync */
+	diff: boolean;
 	targets: string[];
 	dryRun: boolean;
 	list: boolean;
@@ -41,6 +46,7 @@ interface CliOptions {
 
 function parseArgs(args: string[]): CliOptions {
 	const opts: CliOptions = {
+		diff: false,
 		targets: [],
 		dryRun: false,
 		list: false,
@@ -87,7 +93,8 @@ function parseArgs(args: string[]): CliOptions {
 					console.error(`Unknown option: ${arg}\nRun 'env-sync --help' for usage.`);
 					process.exit(1);
 				}
-				opts.targets.push(arg);
+				if (arg === "diff" && !opts.diff && opts.targets.length === 0) opts.diff = true;
+				else opts.targets.push(arg);
 		}
 	}
 
@@ -133,6 +140,13 @@ async function main(): Promise<void> {
 
 	if (opts.list) {
 		listConfig(config);
+		return;
+	}
+
+	if (opts.diff) {
+		const targets = diffTargets(config, opts.targets.length > 0 ? opts.targets : undefined);
+		const account = await checkPrerequisites(config, targets, opts.account ?? config.account);
+		if (!(await diff(config, { targets, opAccount: account, configDir }))) process.exit(1);
 		return;
 	}
 

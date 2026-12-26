@@ -447,7 +447,8 @@ describe("syncVercel", () => {
 								id: "1",
 								key: "APP_URL",
 								type: "encrypted",
-								value: "https://app.example.com",
+								value: "eyJ-ciphertext",
+								decrypted: false,
 								target: ["production"],
 							},
 							{ id: "2", key: "API_KEY", type: "sensitive", target: ["production"] },
@@ -468,6 +469,12 @@ describe("syncVercel", () => {
 							},
 						],
 					},
+				};
+			}
+			if (method === "GET" && pathname.endsWith("/env/1")) {
+				return {
+					status: 200,
+					body: { id: "1", key: "APP_URL", value: "https://app.example.com", decrypted: true },
 				};
 			}
 			return { status: 200, body: {} };
