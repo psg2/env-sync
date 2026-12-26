@@ -2,6 +2,9 @@
 #
 # Demonstrates all three target types with explicit op:// references.
 
+# 1Password account to read from, when more than one is signed in
+account: my.1password.com
+
 groups:
   # ── Local development ─────────────────────────────────────────────────
   local-infra:

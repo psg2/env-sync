@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { selectOpAccount } from "./account";
 import { findConfigFile, loadConfig } from "./config";
 import { exec } from "./exec";
 import { sync } from "./sync";
@@ -17,6 +18,7 @@ Usage:
 
 Options:
   -c, --config <path>  Path to config file (default: search upward for env-sync.yaml)
+  -a, --account <id>   1Password account: sign-in address, email or ID (overrides 'account' in config)
   -n, --dry-run        Preview what would happen without making changes
   -l, --list           List configured targets and groups
   -h, --help           Show this help
@@ -31,6 +33,7 @@ Examples:
 
 interface CliOptions {
 	configPath?: string;
+	account?: string;
 	targets: string[];
 	dryRun: boolean;
 	list: boolean;
@@ -49,6 +52,14 @@ function parseArgs(args: string[]): CliOptions {
 			case "-c":
 			case "--config":
 				opts.configPath = args[++i];
+				break;
+			case "-a":
+			case "--account":
+				opts.account = args[++i];
+				if (!opts.account || opts.account.startsWith("-")) {
+					console.error(`${arg} needs a 1Password sign-in address, email or ID`);
+					process.exit(1);
+				}
 				break;
 			case "-n":
 			case "--dry-run":
@@ -126,7 +137,7 @@ async function main(): Promise<void> {
 	}
 
 	// Check prerequisites
-	await checkPrerequisites(config, opts.targets);
+	const opAccount = await checkPrerequisites(config, opts.targets, opts.account ?? config.account);
 
 	// Sync
 	const label = opts.dryRun ? " (dry run)" : "";
@@ -136,6 +147,7 @@ async function main(): Promise<void> {
 	const results = await sync(config, {
 		targets: opts.targets.length > 0 ? opts.targets : undefined,
 		dryRun: opts.dryRun,
+		opAccount,
 		configDir,
 	});
 
@@ -153,10 +165,12 @@ async function main(): Promise<void> {
 	}
 }
 
+/** Returns the 1Password user ID to resolve secrets with, if one was chosen. */
 async function checkPrerequisites(
 	config: ReturnType<typeof loadConfig>["config"],
 	targetFilter: string[],
-): Promise<void> {
+	account: string | undefined,
+): Promise<string | undefined> {
 	const targets =
 		targetFilter.length > 0
 			? targetFilter.map((t) => config.targets[t]).filter(Boolean)
@@ -176,14 +190,7 @@ async function checkPrerequisites(
 		await assertCommand("op", "1Password CLI (https://developer.1password.com/docs/cli)");
 	if (needsGh) await assertCommand("gh", "GitHub CLI (https://cli.github.com)");
 
-	// Check 1Password session
-	if (needsOp) {
-		const { exitCode } = await exec("op", ["account", "list"]);
-		if (exitCode !== 0) {
-			console.error("✗ Not signed in to 1Password. Run: op signin");
-			process.exit(1);
-		}
-	}
+	return needsOp ? selectOpAccount(account) : undefined;
 }
 
 async function assertCommand(cmd: string, description: string): Promise<void> {

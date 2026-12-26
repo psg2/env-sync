@@ -46,6 +46,8 @@ export interface GitHubTarget {
 export type Target = FileTarget | VercelTarget | GitHubTarget;
 
 export interface Config {
+	/** 1Password account for op:// references: sign-in address, email, or account/user ID */
+	account?: string;
 	/** Named variable groups — each is a flat KEY: value map */
 	groups: Record<string, VarGroup>;
 	/** Named targets */

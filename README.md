@@ -69,6 +69,18 @@ When a target references multiple groups, vars are collected in order — **firs
 
 If any secret of a target can't be resolved, that target is skipped: nothing is written or pushed, and the exit code is 1.
 
+### 1Password account
+
+With more than one account signed in, `op` uses the last one you signed in to. Set `account` to always use the same one:
+
+```yaml
+account: my.1password.com   # Sign-in address, email, account ID or user ID
+groups:
+  # ...
+```
+
+`--account` overrides it for one run, and both win over `OP_ACCOUNT`. If two users share a sign-in address, use the email. An unknown account stops the sync before anything is written. `op account list` shows yours. Ignored with a service account or Connect server, which are bound to one account.
+
 ### Targets
 
 #### File
@@ -127,6 +139,7 @@ env-sync <target> [target...]  Sync specific targets
 
 Options:
   -c, --config <path>  Config file path (default: search upward)
+  -a, --account <id>   1Password account: sign-in address, email or ID
   -n, --dry-run        Preview without making changes
   -l, --list           List configured targets and groups
   -h, --help           Show help

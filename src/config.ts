@@ -51,7 +51,16 @@ function validateConfig(doc: Record<string, unknown>, path: string): Config {
 		targets[name] = validateTarget(name, raw, path, groups);
 	}
 
-	return { groups, targets };
+	return { account: validateAccount(doc.account, path), groups, targets };
+}
+
+function validateAccount(raw: unknown, path: string): string | undefined {
+	if (raw === undefined) return undefined;
+	// An empty value would silently fall back to op's default account.
+	if (typeof raw !== "string" || !raw.trim()) {
+		throw new Error(`${path}: 'account' must be a 1Password sign-in address, email or ID`);
+	}
+	return raw;
 }
 
 function validateGroup(name: string, raw: unknown, path: string): VarGroup {
