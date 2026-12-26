@@ -48,6 +48,7 @@ targets:
 env-sync              # Sync all targets
 env-sync local        # Just local .env.local
 env-sync vercel-prod  # Just push to Vercel production
+env-sync diff         # What would change on Vercel
 env-sync --dry-run    # Preview without changes
 env-sync --list       # Show configured groups & targets
 ```
@@ -136,6 +137,7 @@ targets:
 ```
 env-sync                       Sync all targets
 env-sync <target> [target...]  Sync specific targets
+env-sync diff [target...]      Show what a sync would change on Vercel
 
 Options:
   -c, --config <path>  Config file path (default: search upward)
@@ -145,6 +147,28 @@ Options:
   -h, --help           Show help
   -v, --version        Show version
 ```
+
+## Comparing with Vercel
+
+`env-sync diff` shows, per Vercel environment, what a sync would change. It changes nothing on Vercel or 1Password and prints names, never values. (Like a sync, it renews an expired `vercel login`.)
+
+```
+→ production (vercel → production)
+  [production]
+    + NEW_FLAG         not on Vercel
+    ~ APP_URL          value differs
+    ? RESEND_API_KEY   probably out of date: 1Password item edited 2026-12-20 14:03, Vercel 2026-11-12 13:39
+    = 9 the same
+    ≈ 1 probably the same (sensitive; 1Password item not edited since): AUTH_SECRET
+    Only on Vercel, a sync leaves them alone: DATABASE_URL
+```
+
+Vercel never returns the value of a Sensitive variable, so those are compared in two ways:
+
+- **Pushed from this machine:** exact. Each push stores a keyed hash (HMAC with a random key) of the sensitive values in `~/.local/state/env-sync/vercel.json` (or under `$XDG_STATE_HOME`), never the values. If the variable was edited on Vercel after that push, `diff` says so instead.
+- **Otherwise:** by date, marked `?` or `≈`. 1Password dates the whole item, not each field, so editing one secret makes the others in the same item look out of date too. One push makes the next comparison exact.
+
+The exit code is 1 only when something could not be compared because of an error, not when there are differences.
 
 ## Prerequisites
 

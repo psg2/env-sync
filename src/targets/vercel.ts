@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { saveFingerprints } from "../fingerprints";
 import { backupTimestamp } from "../timestamp";
 import type { ResolvedVar, SyncResult, VercelTarget } from "../types";
 
@@ -27,13 +28,17 @@ import type { ResolvedVar, SyncResult, VercelTarget } from "../types";
 // API. The CLI is only used indirectly: `vercel login` populates the auth
 // store we read the token from and `vercel link` writes .vercel/project.json.
 
-interface VercelEnvVar {
+export interface VercelEnvVar {
 	id: string;
 	key: string;
 	target: string[];
 	gitBranch?: string;
 	value?: string;
 	type?: string;
+	/** False when `value` is ciphertext. */
+	decrypted?: boolean;
+	/** Unix milliseconds. */
+	updatedAt?: number;
 }
 
 interface VercelDeployment {
@@ -205,7 +210,7 @@ function getProjectInfo(
 	return { projectId: data.projectId, teamId: data.orgId };
 }
 
-interface VercelClient {
+export interface VercelClient {
 	projectId: string;
 	teamId: string;
 	token: string;
@@ -238,16 +243,62 @@ async function vercelApi(
 	return { ok: res.ok, status: res.status, body: parsed };
 }
 
-async function listExistingEnvVars(client: VercelClient): Promise<VercelEnvVar[]> {
-	// decrypt=true returns readable values so the same listing serves both
-	// the backup and conflict detection. Sensitive variables come back
-	// without a value regardless.
-	const res = await vercelApi(client, "GET", `/v9/projects/${client.projectId}/env?decrypt=true`);
+/** Throws when there is no usable token or the folder isn't linked to a project. */
+export async function connectVercel(
+	configDir: string,
+	target: VercelTarget,
+): Promise<VercelClient> {
+	const token = await getVercelAuthToken(configDir, target.globalConfig);
+	return { token, ...getProjectInfo(configDir, target.project) };
+}
+
+/** Values are not usable from here: see `readEnvValue`. */
+export async function listEnvVars(
+	client: VercelClient,
+): Promise<{ envs: VercelEnvVar[]; hiddenProduction: number }> {
+	const res = await vercelApi(client, "GET", `/v10/projects/${client.projectId}/env`);
 	if (!res.ok) {
 		throw new Error(`Failed to list env vars: ${res.status} ${JSON.stringify(res.body)}`);
 	}
-	const body = res.body as { envs?: VercelEnvVar[] };
-	return body.envs ?? [];
+	const body = res.body as {
+		envs?: (Omit<VercelEnvVar, "target"> & { target?: string | string[] })[];
+		hiddenProductionEnvCount?: number;
+	};
+	return {
+		// A variable that lives only in custom environments has no target.
+		envs: (body.envs ?? []).map((e) => ({ ...e, target: [e.target ?? []].flat() })),
+		hiddenProduction: body.hiddenProductionEnvCount ?? 0,
+	};
+}
+
+/**
+ * The entry a push to `env` replaces. Branch-specific entries don't count: they
+ * coexist with the one for the whole environment.
+ */
+export function findEnvVar(
+	envs: VercelEnvVar[],
+	key: string,
+	env: string,
+): VercelEnvVar | undefined {
+	return envs.find((e) => e.key === key && e.target.includes(env) && !e.gitBranch);
+}
+
+export function isReadable(entry: VercelEnvVar): boolean {
+	return entry.type === "encrypted" || entry.type === "plain";
+}
+
+/**
+ * The listing returns `encrypted` values as ciphertext (API v9 and later ignore
+ * its `decrypt` parameter), so each one has to be read by ID.
+ */
+export async function readEnvValue(client: VercelClient, entry: VercelEnvVar): Promise<string> {
+	if (entry.type === "plain" && entry.value !== undefined) return entry.value;
+	const res = await vercelApi(client, "GET", `/v1/projects/${client.projectId}/env/${entry.id}`);
+	const body = res.body as VercelEnvVar | undefined;
+	if (!res.ok || body?.value === undefined || body.decrypted === false) {
+		throw new Error(`Could not read ${entry.key} from Vercel (${res.status})`);
+	}
+	return body.value;
 }
 
 async function deleteEnvVar(client: VercelClient, envId: string): Promise<void> {
@@ -361,9 +412,7 @@ export async function syncVercel(
 
 	let client: VercelClient;
 	try {
-		const token = await getVercelAuthToken(configDir, target.globalConfig);
-		const info = getProjectInfo(configDir, target.project);
-		client = { token, projectId: info.projectId, teamId: info.teamId };
+		client = await connectVercel(configDir, target);
 	} catch (err) {
 		errors.push(`  ✗ Vercel API setup: ${err instanceof Error ? err.message : err}`);
 		return { target: name, type: "vercel", vars: vars.length, errors };
@@ -374,7 +423,7 @@ export async function syncVercel(
 	// (key, target) overlap already exists).
 	let existing: VercelEnvVar[];
 	try {
-		existing = await listExistingEnvVars(client);
+		existing = (await listEnvVars(client)).envs;
 	} catch (err) {
 		errors.push(`  ✗ List env failed: ${err instanceof Error ? err.message : err}`);
 		return { target: name, type: "vercel", vars: vars.length, errors };
@@ -382,19 +431,14 @@ export async function syncVercel(
 
 	// Back up current env vars before overwriting.
 	for (const env of target.environments) {
-		backupVercelEnv(env, existing, configDir);
+		await backupVercelEnv(client, env, existing, configDir);
 	}
 
+	const pushed: { v: ResolvedVar; env: string }[] = [];
 	for (const v of vars) {
 		for (const env of target.environments) {
 			try {
-				// An entry "conflicts" if it's the same key AND its target
-				// list overlaps with the env we're pushing to AND it's not
-				// branch-scoped (gitBranch falsy = "all branches in env").
-				// Branch-specific entries don't block all-branches pushes.
-				const conflict = existing.find(
-					(e) => e.key === v.key && e.target.includes(env) && !e.gitBranch,
-				);
+				const conflict = findEnvVar(existing, v.key, env);
 				await replaceEnvVar(client, conflict, v, env);
 				if (conflict) {
 					// The entry may still cover other environments of this target.
@@ -403,12 +447,15 @@ export async function syncVercel(
 						e.id !== conflict.id ? [e] : others.length > 0 ? [{ ...e, target: others }] : [],
 					);
 				}
+				pushed.push({ v, env });
 				console.log(`  ✓ ${v.key} [${env}]`);
 			} catch (err) {
 				errors.push(`  ✗ ${v.key} [${env}]: ${err instanceof Error ? err.message : err}`);
 			}
 		}
 	}
+
+	if (pushed.length > 0) await rememberPushed(client, pushed);
 
 	const succeeded = vars.length * target.environments.length - errors.length;
 	console.log(
@@ -422,6 +469,28 @@ export async function syncVercel(
 	}
 
 	return { target: name, type: "vercel", vars: vars.length, errors };
+}
+
+/** Lets a later `env-sync diff` compare the sensitive values, which Vercel won't return. */
+async function rememberPushed(
+	client: VercelClient,
+	pushed: { v: ResolvedVar; env: string }[],
+): Promise<void> {
+	try {
+		const { envs } = await listEnvVars(client);
+		saveFingerprints(
+			client.projectId,
+			pushed.flatMap(({ v, env }) => {
+				const entry = findEnvVar(envs, v.key, env);
+				return entry?.type === "sensitive" ? [{ entry, value: v.value }] : [];
+			}),
+			envs.map((e) => e.id),
+		);
+	} catch (err) {
+		console.warn(
+			`  ⚠ Pushed, but 'env-sync diff' will only have dates to compare: ${err instanceof Error ? err.message : err}`,
+		);
+	}
 }
 
 /**
@@ -490,7 +559,12 @@ function escapeEnvValue(value: string): string {
  * are recorded; the file is a record of what was there, not a restore point
  * for secrets.
  */
-function backupVercelEnv(env: string, existing: VercelEnvVar[], configDir: string): void {
+async function backupVercelEnv(
+	client: VercelClient,
+	env: string,
+	existing: VercelEnvVar[],
+	configDir: string,
+): Promise<void> {
 	const backupDir = resolve(configDir, ".env-sync-backups");
 	if (!existsSync(backupDir)) {
 		mkdirSync(backupDir, { recursive: true });
@@ -503,14 +577,18 @@ function backupVercelEnv(env: string, existing: VercelEnvVar[], configDir: strin
 		.filter((e) => e.target.includes(env) && !e.gitBranch)
 		.sort((a, b) => a.key.localeCompare(b.key));
 
-	const lines = [`# Created by env-sync — Vercel [${env}] backup`];
-	for (const e of entries) {
-		if (e.value === undefined || e.type === "sensitive") {
-			lines.push(`# ${e.key} (${e.type ?? "unknown"}: value not readable via API)`);
-		} else {
-			lines.push(`${e.key}="${escapeEnvValue(e.value)}"`);
-		}
-	}
+	const lines = await Promise.all(
+		entries.map(async (e) => {
+			if (!isReadable(e)) return `# ${e.key} (${e.type ?? "unknown"}: value not readable via API)`;
+			try {
+				return `${e.key}="${escapeEnvValue(await readEnvValue(client, e))}"`;
+			} catch (err) {
+				console.warn(`  ⚠ Not in the backup: ${err instanceof Error ? err.message : err}`);
+				return `# ${e.key} (could not be read)`;
+			}
+		}),
+	);
+	lines.unshift(`# Created by env-sync — Vercel [${env}] backup`);
 
 	try {
 		writeFileSync(backupFile, `${lines.join("\n")}\n`, { encoding: "utf-8", mode: 0o600 });
