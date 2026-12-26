@@ -47,11 +47,10 @@ while [ $# -gt 0 ]; do
 done
 if [ "$cmd" = "inject" ]; then
 	input=$(cat)
-	if echo "$input" | grep -q missing; then exit 1; fi
+	if echo "$input" | grep -q readonly; then exit 1; fi
 	echo "$input" | sed "s|{{ op://.* }}|from-$account|"
 	exit 0
 fi
-case "$ref" in *missing*) echo "not found" >&2; exit 1 ;; esac
 echo "from-$account"
 `,
 	);
@@ -61,12 +60,11 @@ echo "from-$account"
 		`${opts.account === undefined ? "" : `account: ${opts.account}\n`}groups:
   secrets:
     SECRET: op://Vault/item/SECRET
-  partial:
-    GOOD: op://Vault/item/GOOD
-    BAD: op://Vault/item/missing
+  single:
+    SECRET: op://Vault/item/readonly
 targets:
   local: { type: file, path: .env.local, groups: [secrets] }
-  partial: { type: file, path: .env.partial, groups: [partial] }
+  single: { type: file, path: .env.single, groups: [single] }
 `,
 	);
 }
@@ -113,10 +111,10 @@ describe("choosing the 1Password account", () => {
 		expect(envFile()).toContain("SECRET=from-USERPERSONAL");
 	});
 
-	test("keeps the account when one missing secret forces reading one by one", () => {
+	test("keeps the account when the batch fails and secrets are read one by one", () => {
 		setup({ accounts: [PERSONAL, WORK], account: "work.1password.com" });
-		run(["partial"]);
-		expect(envFile(".env.partial")).toContain("GOOD=from-USERWORK");
+		expect(run(["single"]).status).toBe(0);
+		expect(envFile(".env.single")).toContain("SECRET=from-USERWORK");
 	});
 
 	test("an unknown account stops before writing and lists the available ones", () => {

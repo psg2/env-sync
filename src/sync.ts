@@ -48,6 +48,11 @@ export async function sync(config: Config, opts: SyncOptions): Promise<SyncResul
 		if (resolveErrors.length > 0) {
 			console.error(`  ⚠ ${resolveErrors.length} resolution error(s):`);
 			for (const e of resolveErrors) console.error(`    ${e}`);
+			// Pushing the rest would rewrite a file without the missing secrets, or
+			// redeploy with half of the values new.
+			console.error("  Skipped: nothing was written to this target");
+			results.push({ target: name, type: target.type, vars: 0, errors: resolveErrors });
+			continue;
 		}
 
 		// 3. Push to target
@@ -56,7 +61,6 @@ export async function sync(config: Config, opts: SyncOptions): Promise<SyncResul
 		// it pushes anything (no token, unlinked folder) returns early, and its
 		// reason would otherwise only surface as a ⚠ in the summary.
 		for (const e of result.errors) console.error(e);
-		result.errors.push(...resolveErrors);
 		results.push(result);
 	}
 

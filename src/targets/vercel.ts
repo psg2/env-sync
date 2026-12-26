@@ -257,6 +257,22 @@ async function deleteEnvVar(client: VercelClient, envId: string): Promise<void> 
 	}
 }
 
+async function editEnvVar(
+	client: VercelClient,
+	envId: string,
+	fields: { value?: string; target?: string[] },
+): Promise<void> {
+	const res = await vercelApi(
+		client,
+		"PATCH",
+		`/v9/projects/${client.projectId}/env/${envId}`,
+		fields,
+	);
+	if (!res.ok) {
+		throw new Error(`Edit env var ${envId} failed: ${res.status} ${JSON.stringify(res.body)}`);
+	}
+}
+
 type VercelEnvType = "sensitive" | "encrypted";
 
 /**
@@ -294,6 +310,40 @@ async function createEnvVar(
 	}
 }
 
+/**
+ * Put the new value in `env`, leaving the other environments of a shared entry
+ * alone. The old entry is edited in place where possible: deleting it first
+ * would leave the variable missing if the write then failed.
+ */
+async function replaceEnvVar(
+	client: VercelClient,
+	current: VercelEnvVar | undefined,
+	v: ResolvedVar,
+	env: string,
+): Promise<void> {
+	const type = vercelEnvType(v);
+	const others = current?.target.filter((t) => t !== env) ?? [];
+
+	if (current && others.length === 0 && current.type === type) {
+		await editEnvVar(client, current.id, { value: v.value });
+		return;
+	}
+
+	// Vercel refuses two entries for the same key and environment, so the old one
+	// has to let go of `env` before the new one is created.
+	if (current && others.length > 0) await editEnvVar(client, current.id, { target: others });
+	else if (current) await deleteEnvVar(client, current.id);
+
+	try {
+		await createEnvVar(client, { key: v.key, value: v.value, target: [env], type });
+	} catch (err) {
+		if (current && others.length > 0) {
+			await editEnvVar(client, current.id, { target: current.target });
+		}
+		throw err;
+	}
+}
+
 export async function syncVercel(
 	name: string,
 	target: VercelTarget,
@@ -320,7 +370,7 @@ export async function syncVercel(
 	}
 
 	// One round-trip to find existing entries that match key+target so we
-	// can delete-then-create (the Vercel API rejects POST when an exact
+	// can replace them (the Vercel API rejects POST when an exact
 	// (key, target) overlap already exists).
 	let existing: VercelEnvVar[];
 	try {
@@ -345,19 +395,14 @@ export async function syncVercel(
 				const conflict = existing.find(
 					(e) => e.key === v.key && e.target.includes(env) && !e.gitBranch,
 				);
+				await replaceEnvVar(client, conflict, v, env);
 				if (conflict) {
-					await deleteEnvVar(client, conflict.id);
-					// Update local cache so the next loop iteration doesn't
-					// see it again (relevant when the same key is being
-					// pushed across multiple environments).
-					existing = existing.filter((e) => e.id !== conflict.id);
+					// The entry may still cover other environments of this target.
+					const others = conflict.target.filter((t) => t !== env);
+					existing = existing.flatMap((e) =>
+						e.id !== conflict.id ? [e] : others.length > 0 ? [{ ...e, target: others }] : [],
+					);
 				}
-				await createEnvVar(client, {
-					key: v.key,
-					value: v.value,
-					target: [env],
-					type: vercelEnvType(v),
-				});
 				console.log(`  ✓ ${v.key} [${env}]`);
 			} catch (err) {
 				errors.push(`  ✗ ${v.key} [${env}]: ${err instanceof Error ? err.message : err}`);

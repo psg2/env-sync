@@ -67,6 +67,8 @@ groups:
 
 When a target references multiple groups, vars are collected in order — **first group wins** on key conflicts.
 
+If any secret of a target can't be resolved, that target is skipped: nothing is written or pushed, and the exit code is 1.
+
 ### 1Password account
 
 With more than one account signed in, `op` uses the last one you signed in to. Set `account` to always use the same one:
@@ -98,7 +100,7 @@ targets:
 
 Pushes vars to Vercel environment(s) via the Vercel REST API. Before overwriting, the current variables of each environment are backed up to `.env-sync-backups/vercel-<env>.<timestamp>.env`, in `KEY="value"` format. Sensitive variables can't be read back through the API (nor by `vercel env pull`), so the backup records only their key and type as a comment.
 
-Values resolved from `op://` references are stored as **Sensitive** variables (write-only on Vercel; the value can never be read back). Literal values stay as regular readable variables. Re-running the sync converts existing variables to the right type.
+Values resolved from `op://` references are stored as **Sensitive** variables (write-only on Vercel; the value can never be read back). Literal values stay as regular readable variables. Re-running the sync converts existing variables to the right type. A variable shared by several environments keeps its value in the ones the target doesn't list.
 
 With `redeploy: true`, the latest READY deployment of the environment is redeployed through the API — the same effect as `vercel redeploy`. Skipped for `development`, which has no deployments.
 

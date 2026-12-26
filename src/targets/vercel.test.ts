@@ -218,6 +218,111 @@ describe("syncVercel", () => {
 		expect(requests).toEqual([]);
 	});
 
+	describe("replacing a variable that already exists", () => {
+		interface Entry {
+			id: string;
+			key: string;
+			value: string;
+			type: string;
+			target: string[];
+		}
+		let entries: Entry[];
+		let failCreate: boolean;
+		let failEdit: boolean;
+
+		/** Project env API over `entries`, refusing two entries for one key and environment. */
+		function envApi(method: string, pathname: string): { status: number; body?: unknown } {
+			const body = requests.at(-1)?.body as Partial<Entry> | undefined;
+			const id = pathname.split("/env/")[1];
+			if (method === "GET") return { status: 200, body: { envs: structuredClone(entries) } };
+			if (method === "DELETE") {
+				entries = entries.filter((e) => e.id !== id);
+				return { status: 200, body: {} };
+			}
+			if (method === "PATCH") {
+				if (failEdit) return { status: 500, body: {} };
+				entries = entries.map((e) => (e.id === id ? { ...e, ...body } : e));
+				return { status: 200, body: {} };
+			}
+			const created = { id: `new-${entries.length}`, ...body } as Entry;
+			const taken = entries.some(
+				(e) => e.key === created.key && e.target.some((t) => created.target.includes(t)),
+			);
+			if (failCreate || taken) return { status: 400, body: {} };
+			entries.push(created);
+			return { status: 201, body: { created } };
+		}
+
+		const valueIn = (env: string) => entries.find((e) => e.target.includes(env))?.value;
+		const push = (environments: VercelTarget["environments"]) =>
+			syncVercel(
+				"vercel",
+				{ type: "vercel", environments, groups: ["g"] },
+				[{ key: "API_KEY", value: "new", source: "op://Vault/app/API_KEY" }],
+				PROJECT,
+				{ dryRun: false },
+			);
+
+		beforeEach(() => {
+			failCreate = false;
+			failEdit = false;
+			entries = [
+				{ id: "old", key: "API_KEY", value: "old", type: "sensitive", target: ["production"] },
+			];
+			installFetch(envApi);
+		});
+
+		test("keeps the old value when the write fails", async () => {
+			failCreate = true;
+			failEdit = true;
+
+			const result = await push(["production"]);
+
+			expect(result.errors).toHaveLength(1);
+			expect(valueIn("production")).toBe("old");
+		});
+
+		test("turns a readable entry into a sensitive one", async () => {
+			entries[0].type = "encrypted";
+
+			const result = await push(["production"]);
+
+			expect(result.errors).toEqual([]);
+			expect(entries).toMatchObject([{ value: "new", type: "sensitive", target: ["production"] }]);
+		});
+
+		test("leaves the other environments of a shared entry alone", async () => {
+			entries[0].target = ["production", "preview"];
+
+			const result = await push(["production"]);
+
+			expect(result.errors).toEqual([]);
+			expect(valueIn("production")).toBe("new");
+			expect(valueIn("preview")).toBe("old");
+		});
+
+		test("updates every environment of a shared entry when all are pushed", async () => {
+			entries[0].target = ["production", "preview"];
+
+			const result = await push(["production", "preview"]);
+
+			expect(result.errors).toEqual([]);
+			expect(valueIn("production")).toBe("new");
+			expect(valueIn("preview")).toBe("new");
+		});
+
+		test("gives a shared entry its environment back when the write fails", async () => {
+			entries[0].target = ["production", "preview"];
+			failCreate = true;
+
+			const result = await push(["production"]);
+
+			expect(result.errors).toHaveLength(1);
+			expect(valueIn("production")).toBe("old");
+			expect(valueIn("preview")).toBe("old");
+		});
+	});
+
 	describe("an expired CLI login", () => {
 		const PROFILE = join(HOME, ".config", "vercel-personal");
 		const PROFILE_AUTH = join(PROFILE, "auth.json");
@@ -391,10 +496,9 @@ describe("syncVercel", () => {
 		expect(contents).not.toContain("PREVIEW_ONLY");
 		expect(contents).not.toContain("BRANCH_VAR");
 
-		const deleteIdx = requests.findIndex((r) => r.method === "DELETE" && r.url.includes("/env/1"));
-		const postIdx = requests.findIndex((r) => r.method === "POST" && r.body?.key === "APP_URL");
-		expect(deleteIdx).toBeGreaterThanOrEqual(0);
-		expect(postIdx).toBeGreaterThan(deleteIdx);
+		const edits = requests.filter((r) => r.method === "PATCH");
+		expect(edits).toMatchObject([{ body: { value: "https://new.example.com" } }]);
+		expect(edits[0].url).toContain("/env/1");
 	});
 
 	test("redeploys the latest production deployment when redeploy is set", async () => {
